@@ -1,0 +1,78 @@
+<!-- app/static/index.html -->
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<title>Linux Memory Analyzer</title>
+<script src="https://cdn.jsdelivr.net/npm/chart.js@4.4.1/dist/chart.umd.min.js"></script>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 1.5rem; background: #f5f6f8; color: #1d2330; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 1rem; }
+  .card { background: #fff; border-radius: 10px; padding: 1rem; box-shadow: 0 1px 3px #0002; }
+  .card b { display: block; font-size: 1.6rem; }
+  .charts { display: grid; grid-template-columns: repeat(auto-fit, minmax(380px, 1fr)); gap: 1rem; margin: 1rem 0; }
+  .alert { padding: .6rem .9rem; border-radius: 8px; margin: .4rem 0; background: #fff; border-left: 6px solid #888; }
+  .alert.critical { border-color: #d92d20; } .alert.warning { border-color: #f79009; } .alert.info { border-color: #2e90fa; }
+  table { width: 100%; border-collapse: collapse; background: #fff; }
+  td, th { padding: .4rem .6rem; border-bottom: 1px solid #e5e7eb; text-align: left; }
+</style>
+</head>
+<body>
+<h1>Linux Memory Analyzer</h1>
+<div id="alerts"></div>
+<div class="cards" id="cards"></div>
+<div class="charts">
+  <div class="card"><canvas id="ram"></canvas></div>
+  <div class="card"><canvas id="faults"></canvas></div>
+</div>
+<h2>Processus les plus gourmands</h2>
+<table id="procs"></table>
+<p><a href="/api/report.html" target="_blank">Rapport HTML</a> · <a href="/api/report.csv">Export CSV</a></p>
+
+<script>
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+const line = (id, labels) => new Chart(document.getElementById(id), {
+  type: 'line',
+  data: { labels: [], datasets: labels.map(l => ({ label: l, data: [], pointRadius: 0, tension: .2 })) },
+  options: { animation: false }
+});
+const ramChart = line('ram', ['Utilisée (Mo)', 'Disponible (Mo)', 'Swap utilisé (Mo)']);
+const faultChart = line('faults', ['Major faults / s', 'Pages swap / s']);
+
+async function get(url) { return (await fetch(url)).json(); }
+
+async function refresh() {
+  const [h, c, p, a] = await Promise.all([
+    get('/api/history?minutes=30'), get('/api/current'), get('/api/processes'), get('/api/alerts?limit=8')
+  ]);
+  const labels = h.map(x => new Date(x.ts * 1000).toLocaleTimeString());
+  ramChart.data.labels = labels;
+  ramChart.data.datasets[0].data = h.map(x => x.used_mb);
+  ramChart.data.datasets[1].data = h.map(x => x.available_mb);
+  ramChart.data.datasets[2].data = h.map(x => x.swap_used_mb);
+  ramChart.update();
+  faultChart.data.labels = labels;
+  faultChart.data.datasets[0].data = h.map(x => x.majfault_s);
+  faultChart.data.datasets[1].data = h.map(x => x.swap_pages_s);
+  faultChart.update();
+
+  if (c.total_mb) {
+    document.getElementById('cards').innerHTML = `
+      <div class="card">RAM disponible<b>${c.available_pct} %</b>${c.available_mb} / ${c.total_mb} Mo</div>
+      <div class="card">Cache + buffers<b>${c.cache_mb} Mo</b>récupérable</div>
+      <div class="card">Swap<b>${c.swap_used_mb} Mo</b>sur ${c.swap_total_mb} Mo</div>
+      <div class="card">Pression PSI<b>${c.psi_some ?? 'n/d'}</b>some avg10 (%)</div>`;
+  }
+  document.getElementById('alerts').innerHTML = a.length ? a.map(x => `
+    <div class="alert ${esc(x.severity)}"><b>${esc(x.code)}</b> — ${esc(x.message)}<br><small>${esc(x.recommendation)}</small></div>`).join('')
+    : '<div class="alert info">Aucune alerte : le système est sain.</div>';
+  document.getElementById('procs').innerHTML =
+    '<tr><th>PID</th><th>Nom</th><th>RSS (Mo)</th><th>PSS (Mo)</th><th>Swap (Mo)</th><th>Major faults</th></tr>' +
+    p.map(x => `<tr><td>${x.pid}</td><td>${esc(x.name)}</td><td>${(x.rss_kb/1024).toFixed(0)}</td>
+      <td>${x.pss_kb == null ? 'n/d' : (x.pss_kb/1024).toFixed(0)}</td><td>${(x.swap_kb/1024).toFixed(0)}</td><td>${x.majflt}</td></tr>`).join('');
+}
+setInterval(refresh, 5000);
+refresh();
+</script>
+</body>
+</html>
